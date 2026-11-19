@@ -1,0 +1,76 @@
+RESULTATS DES TESTS PAYMENTS - CONTRAT V4
+Execution le 18 novembre 2026
+
+ENVIRONNEMENT
+Windows, Python 3.13.3, FastAPI 0.162.0, HTTPX 0.28.1, Uvicorn 0.54.0.
+
+SUITE AUTOMATISEE
+Commande executee : python -m unittest -v
+Resultat observe : 22 tests executes en 2.439 secondes, tous reussis, code de sortie 0.
+Le journal complet se trouve dans test-results.txt, dans le ZIP.
+
+Scenarios verifies :
+- Requete orderId + method, reponse avec les six champs exacts et montant numerique.
+- SUCCESS uniquement apres confirmation Orders PAID.
+- Methode CASH acceptee.
+- Deuxieme paiement refuse par 409, y compris avec une autre methode.
+- Deux paiements simultanes : un seul cree, un seul PATCH Orders.
+- Donnees conservees apres redemarrage.
+- Paiement absent : 404.
+- Methode obligatoire, corps invalide et JSON incorrect : 400.
+- Montant et statut imposes par le client refuses.
+- Commandes PAID, CANCELLED, SHIPPED et DELIVERED non payables.
+- Erreurs Orders 404, 401 et 403 correctement retournees.
+- Orders arrete ou trop lent : 503.
+- Erreur serveur Orders ou reponse incorrecte : 502.
+- Montant Orders invalide refuse ; total nul accepte selon le schema du contrat.
+- PATCH refuse ou sans confirmation PAID : paiement FAILED consultable.
+- Timeout avant PATCH applique : FAILED, commande toujours PENDING_PAYMENT.
+- Reponse perdue apres PATCH applique : FAILED, aucun faux SUCCESS.
+- En-tete Authorization transmis a Orders.
+- Validation optionnelle via Auth : 401 sans jeton ou avec jeton invalide.
+- CORS Vite et erreurs au format message + status.
+- Route inconnue : 404 au format commun.
+
+Un avertissement de deprecation Starlette/HTTPX apparait dans le journal ;
+il n'a pas empeche l'execution des tests.
+
+ESSAI HTTP REEL
+Commande executee : python smoke_test.py
+Code de sortie : 0.
+Sortie observee :
+OK HTTP reel : POST 201, SUCCESS, montant Orders 249.90, commande PAID.
+OK HTTP reel : GET par commande, deuxieme paiement refuse (409), commande annulee refusee (409).
+Dependance utilisee : demo_orders (double de test), pas le backend du binome.
+
+Le test demarre deux vrais serveurs Uvicorn sur des ports locaux libres.
+Les communications Payments vers Orders utilisent HTTP local.
+Le journal se trouve dans smoke-results.txt.
+
+ALIGNEMENT AVEC LE CONTRAT DU CHEF D'EQUIPE
+Reference lue : API_Contract_Microservices_v4.docx, sections 2, 7 et 10.5.
+- Port 8085 et trois endpoints : respectes.
+- method obligatoire, CARD/CASH : respecte.
+- Champs Payment, quatre statuts possibles, date UTC avec Z : respectes.
+- Deuxieme paiement : 409 au lieu du rejeu accepte dans l'ancienne version.
+- Requetes invalides : 400 au lieu de 422.
+- Erreurs : objet message et status.
+- Orders trop lent : 503 au lieu de 504.
+- Echec de synchronisation : FAILED au lieu d'une intention interne invisible.
+- Base par defaut payments.db, colonnes order_id et created_at, amount REAL.
+- Auth : transmission du jeton et validation configurable via AUTH_URL.
+
+LIMITES DE LA VALIDATION
+Les tests utilisent un double Orders, pas le service du binome.
+Le vrai checkout React et l'integration aux vrais services Auth et Orders
+restent a tester avec le groupe. Aucune page ni composant React n'est modifie.
+Le double Orders ne gere ni creation de commande ni reservation de stock.
+Une perte de reponse apres un PATCH applique necessite une verification
+manuelle entre Payments FAILED et Orders PAID. Les doublons restent refuses,
+conformement au contrat. Un arret brutal peut laisser PENDING.
+
+COMPARAISON V3 ET V4
+La comparaison textuelle integrale montre uniquement des ajouts sur les
+responsables des services. Aucun changement technique Payments.
+Le comportement teste reste identique ; les references passent a la v4.
+Voir COMPARAISON_CONTRAT_V4.txt pour le detail.

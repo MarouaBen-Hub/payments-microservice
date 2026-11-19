@@ -1,0 +1,3 @@
+OK HTTP reel : POST 201, SUCCESS, montant Orders 249.90, commande PAID.
+OK HTTP reel : GET par commande, deuxieme paiement refuse (409), commande annulee refusee (409).
+Dependance utilisee : demo_orders (double de test), pas le backend du binome.
