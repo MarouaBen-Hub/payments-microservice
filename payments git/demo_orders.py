@@ -6,7 +6,9 @@ from pydantic import BaseModel
 app = FastAPI(title="Orders — DOUBLE DE TEST UNIQUEMENT")
 orders = {
     "order-123": {"id": "order-123", "userId": "user-1", "total": 249.9,
-                  "status": "PENDING_PAYMENT", "customer": {}, "items": [],
+                  "status": "PENDING_PAYMENT",
+                  "customer": {"name": "Demo Customer", "address": "123 Main Street", "city": "Casablanca"},
+                  "items": [],
                   "createdAt": "2026-11-12T00:00:00Z"},
     "order-cancelled": {"id": "order-cancelled", "total": 100, "status": "CANCELLED"},
 }

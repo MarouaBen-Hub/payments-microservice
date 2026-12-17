@@ -11,7 +11,12 @@ from main import create_app
 
 class OrdersDouble:
     def __init__(self):
-        self.order = {"id": "order-123", "total": 249.90, "status": "PENDING_PAYMENT"}
+        self.order = {
+            "id": "order-123",
+            "total": 249.90,
+            "status": "PENDING_PAYMENT",
+            "customer": {"name": "Demo Customer", "address": "123 Main Street", "city": "Casablanca"},
+        }
         self.calls = []
         self.patches = 0
         self.get_error = None

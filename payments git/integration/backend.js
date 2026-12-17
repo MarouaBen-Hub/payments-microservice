@@ -13,8 +13,9 @@ const API_URLS = {
   AUTH: "http://localhost:8081",
   CATALOG: "http://localhost:8082",
   INVENTORY: "http://localhost:8083",
-  ORDERS: "http://localhost:8084",
-  PAYMENTS: "http://localhost:8085",
+  // En v9, le navigateur passe par Spring Cloud Gateway.
+  ORDERS: "http://localhost:8080",
+  PAYMENTS: "http://localhost:8080",
   SHIPPING: "http://localhost:8086",
 };
 

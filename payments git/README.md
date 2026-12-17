@@ -1,6 +1,6 @@
 # Microservice Payments — TP E-commerce MSOA
 
-API REST Python de simulation des paiements, conforme au contrat d'équipe v4.
+API REST Python de simulation des paiements, alignée sur le contrat d'équipe v9.
 FastAPI, SQLite et HTTPX. Port : **8085**.
 
 ## Fonctionnalités
@@ -12,6 +12,8 @@ FastAPI, SQLite et HTTPX. Port : **8085**.
 - Enregistrer `SUCCESS` après confirmation, ou `FAILED` si la synchronisation échoue.
 - Refuser un deuxième paiement pour une même commande avec HTTP 409.
 - Autoriser le frontend Vite via CORS, et conserver les données dans SQLite.
+- Publier `ShipmentRequested` vers RabbitMQ et les événements de paiement vers Kafka.
+- Conserver ces publications dans des outboxes SQLite et les réessayer en arrière-plan.
 
 ## Installation et lancement
 
@@ -44,6 +46,23 @@ Payments lit `GET http://localhost:8084/api/orders/{id}`, vérifie
 Une réponse 201 contient `id`, `orderId`, `amount` numérique, `method`,
 `status: "SUCCESS"` et `createdAt` UTC. Les erreurs utilisent
 `{"message":"...","status":400}` avec le code HTTP correspondant.
+
+Après le succès de la mise à jour de commande vers `PAID`, Payments écrit
+`ShipmentRequested` pour la file RabbitMQ durable `shipping_requests` et
+`PaymentSucceeded` pour le topic Kafka `payments`. Le paiement ne dépend pas
+de la disponibilité des brokers : les messages restent en outbox et sont
+réessayés jusqu'à confirmation. La livraison est au moins une fois ; Shipping
+doit dédoublonner par `orderId`, et les consommateurs Kafka par `eventId`.
+
+Paramètres locaux par défaut : `RABBITMQ_URL=amqp://guest:guest@localhost:5672/`
+et `KAFKA_BOOTSTRAP_SERVERS=localhost:9092`. Créer le topic Kafka `payments`
+avant le premier usage. Le consommateur Kafka de `OrderCancelled` est
+facultatif et désactivé par défaut ; l'activer avec
+`KAFKA_CONSUME_ORDER_CANCELLED=true` pour passer un paiement SUCCESS à
+REFUNDED. Aucun endpoint REST de remboursement n'est ajouté.
+
+Les tables `rabbit_outbox` et `kafka_outbox` sont ajoutées automatiquement à
+la base SQLite existante ; les paiements historiques sont conservés.
 
 ## Démonstration autonome
 
@@ -83,20 +102,22 @@ Un deuxième POST renvoie 409. Le double ne remplace pas l'implémentation Order
 .\.venv\Scripts\python.exe smoke_test.py
 ```
 
-Dernière validation automatisée : **22 tests réussis le 18 novembre 2026**,
-plus un test avec deux vrais serveurs HTTP et un double Orders.
+Les journaux fournis montrent une validation v4 historique (**22 tests réussis
+le 18 novembre 2026**) et un essai avec deux serveurs HTTP et un double Orders.
 Journaux : [tests](test-results.txt), [test HTTP](smoke-results.txt).
 
 La démonstration manuelle du 19 novembre 2026 a confirmé un paiement `SUCCESS`,
 la commande `PAID` et le refus du doublon (409), avec le double Orders.
-L'intégration avec le vrai Orders du groupe et le parcours React restent à valider.
+La messagerie v9 et l'intégration avec le vrai Orders du groupe restent à valider.
 
 ## Intégration au frontend
 
 Appliquer [la configuration fournie](integration/backend.js) uniquement dans
 `src/config/backend.js` du frontend, en conservant les autres choix du groupe.
 `ORDERS` et `PAYMENTS` doivent être en `rest` : Python n'accède pas aux commandes
-mock stockées dans le navigateur. Les composants React ne sont pas modifiés.
+mock stockées dans le navigateur. En v9, le navigateur utilise Gateway sur le
+port 8080 ; Payments appelle Orders par son URL interne sur le port 8084.
+Les composants React ne sont pas modifiés.
 
 CORS autorise `http://localhost:5173` et `http://127.0.0.1:5173`.
 Configurer `CORS_ORIGINS` pour une autre origine.
@@ -108,9 +129,9 @@ locaux fonctionnent sans validation Auth, comme prévu par la phase de TP.
 
 Si Orders applique le PATCH mais que sa réponse est perdue, le paiement reste
 `FAILED` et une vérification manuelle est nécessaire. Un arrêt brutal peut laisser
-`PENDING`. Il n'y a pas de transaction distribuée ni de reprise automatique.
-Le statut `REFUNDED` appartient au contrat ; aucun endpoint de remboursement
-n'est demandé dans ce périmètre. Aucun débit bancaire réel n'est effectué.
+`PENDING`. La synchronisation Orders/Payments n'est pas une transaction
+distribuée. Les outboxes garantissent la reprise des publications RabbitMQ et
+Kafka après redémarrage. Aucun débit bancaire réel n'est effectué.
 
 Guides détaillés : [lancement](LANCEMENT_PAYMENT.txt) et
 [résultats](RESULTATS_TESTS_PAYMENT.txt).

@@ -1,5 +1,5 @@
 LANCEMENT DU MICROSERVICE PAYMENTS EN PYTHON
-Contrat API v4 du groupe - Port 8085
+Contrat API v9 du groupe - Port 8085
 
 Ce guide s'ouvre avec le Bloc-notes et se trouve aussi dans le ZIP.
 Les anciens liens visaient des fichiers dans le dossier du projet : ils ne
@@ -32,6 +32,8 @@ Ouvrir : http://localhost:8085/docs
 Etat local : http://localhost:8085/health (ne teste pas Orders).
 Le port est 8085, et non 8003 de la premiere proposition.
 SQLite cree automatiquement la base et conserve les paiements.
+Les tables rabbit_outbox et kafka_outbox sont ajoutees automatiquement a la base
+existante ; les lignes de paiement deja presentes sont conservees.
 Si une ancienne base est incompatible, la conserver et utiliser avant relancement :
 $env:PAYMENT_DB = 'data/payments-v4.db'
 Aucune ancienne base n'est effacee ou migree automatiquement.
@@ -55,7 +57,7 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:18084/api/orders/order-123'
 Invoke-RestMethod -Uri 'http://localhost:8085/api/payments/order/order-123'
 
 Attendu : paiement SUCCESS, montant 249.90, commande PAID.
-Repeter le POST doit renvoyer 409, comme exige par le contrat v4.
+Repeter le POST doit renvoyer 409, comme exige par le contrat v9.
 Pour refaire une demonstration vierge, choisir une nouvelle base de demo et
 redemarrer aussi le double Orders ; ne pas supprimer les donnees de l'equipe.
 Pour revenir au vrai Orders, fermer Payments et reprendre les variables de la section 2.
@@ -136,7 +138,37 @@ Voir RESULTATS_TESTS_PAYMENT.txt pour les resultats obtenus.
 Le smoke test utilise deux serveurs HTTP temporaires et une base isolee,
 puis ferme les serveurs ; il ne modifie pas ta base.
 
+8. MESSAGERIE ASYNCHRONE DU CONTRAT V9
+
+Apres la confirmation du statut PAID par Orders, Payments ecrit de maniere
+durable la demande ShipmentRequested dans rabbit_outbox et PaymentSucceeded
+dans kafka_outbox, avant de repondre. Un relais les publie en arriere-plan.
+La file shipping_requests est declaree durable et utilise les confirmations
+RabbitMQ. Le topic Kafka payments doit etre cree avant le premier usage.
+
+Valeurs locales par defaut :
+$env:RABBITMQ_URL = 'amqp://guest:guest@localhost:5672/'
+$env:KAFKA_BOOTSTRAP_SERVERS = 'localhost:9092'
+
+Si un broker est indisponible, le paiement reste SUCCESS et son message demeure
+dans l'outbox pour un nouvel essai. La livraison peut avoir lieu plusieurs fois ;
+Shipping doit dedoublonner par orderId. Kafka inclut eventId pour dedoublonner.
+Payments lit l'adresse depuis customer.name/address/city de la commande Orders.
+
+Le remboursement a la reception d'OrderCancelled est optionnel et desactive par
+defaut. Pour l'activer, definir avant lancement :
+$env:KAFKA_CONSUME_ORDER_CANCELLED = 'true'
+Payments consomme le topic orders dans le groupe payments ; un paiement SUCCESS
+correspondant passe a REFUNDED. Aucun endpoint REST de remboursement n'existe.
+
+9. ACCES DU FRONTEND VIA GATEWAY
+
+Le port interne de Payments reste 8085. Dans le contrat v9, le navigateur
+passe par Gateway sur le port 8080. integration/backend.js utilise ce port pour
+les appels REST Orders et Payments. Payments continue d'appeler Orders en
+interne sur le port 8084.
+
 REFERENCE ACTUELLE
-API_Contract_Microservices_v4.docx, sections 2, 7 et 10.5.
-La v4 ajoute les responsables, sans changement technique Payments par rapport a la v3.
-Voir COMPARAISON_CONTRAT_V4.txt.
+API_Contract_Microservices_v9.docx, sections 7, 10.5, 15, 16 et 20.
+Les anciens journaux de test fournis sont des resultats historiques de la v4 ;
+ils ne valident pas encore RabbitMQ, Kafka ni la passerelle du Lab 4.
