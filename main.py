@@ -1,11 +1,14 @@
-"""Payments — contrat API v9 du groupe, port 8085."""
+"""Payments — contrat API v16 du groupe, port 8085."""
 
 import asyncio
 import json
 import os
 import sqlite3
 import threading
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager
+import psycopg
+from storage import transaction, initialize, Postgres
+from security import Access, orders_tls
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
@@ -22,7 +25,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-SELECT = "SELECT id, order_id AS orderId, amount, method, status, created_at AS createdAt FROM payments"
+SELECT = 'SELECT id, order_id AS "orderId", amount, method, status, created_at AS "createdAt" FROM payments'
 
 
 class PaymentCreate(BaseModel):
@@ -43,6 +46,9 @@ class Payment(BaseModel):
 def create_app(db_path=None, orders_url=None, orders_transport=None, auth_url=None,
                rabbitmq_url=None, kafka_bootstrap_servers=None, enable_refund_consumer=None):
     database = Path(db_path or os.getenv("PAYMENT_DB", Path(__file__).parent / "data" / "payments.db"))
+    if db_path is None and os.getenv("DATABASE_URL"):
+        database = os.environ["DATABASE_URL"]
+    access = Access()
     orders_url = (orders_url or os.getenv("ORDERS_URL", "http://localhost:8084")).rstrip("/")
     auth_url = (auth_url or os.getenv("AUTH_URL", "")).rstrip("/")
     rabbitmq_url = rabbitmq_url or os.getenv("RABBITMQ_URL", "amqp://guest:guest@localhost:5672/")
@@ -50,42 +56,17 @@ def create_app(db_path=None, orders_url=None, orders_transport=None, auth_url=No
     if enable_refund_consumer is None:
         enable_refund_consumer = os.getenv("KAFKA_CONSUME_ORDER_CANCELLED", "false").lower() in {"1", "true", "yes"}
 
-    @contextmanager
     def connect():
-        db = sqlite3.connect(database, timeout=20)
-        db.row_factory = sqlite3.Row
-        try:
-            db.execute("BEGIN IMMEDIATE")
-            yield db
-            db.commit()
-        except BaseException:
-            db.rollback()
-            raise
-        finally:
-            db.close()
+        return transaction(database)
 
     @asynccontextmanager
     async def lifespan(app):
-        database.parent.mkdir(parents=True, exist_ok=True)
-        with connect() as db:
-            db.execute("""CREATE TABLE IF NOT EXISTS payments (
-                id TEXT PRIMARY KEY,
-                order_id TEXT NOT NULL UNIQUE,
-                amount REAL NOT NULL CHECK(amount >= 0),
-                method TEXT NOT NULL CHECK(method IN ('CARD', 'CASH')),
-                status TEXT NOT NULL CHECK(status IN ('SUCCESS', 'FAILED', 'PENDING', 'REFUNDED')),
-                created_at TEXT NOT NULL
-            )""")
-            columns = {row["name"] for row in db.execute("PRAGMA table_info(payments)")}
-            expected = {"id", "order_id", "amount", "method", "status", "created_at"}
-            if columns != expected:
-                raise RuntimeError("Ancienne base incompatible. Conservez-la et utilisez PAYMENT_DB=data/payments-v9.db.")
-            ensure_outbox_tables(db)
-        with httpx.Client(timeout=5, transport=orders_transport, follow_redirects=False) as client:
+        initialize(database)
+        with httpx.Client(trust_env=False, timeout=5, verify=orders_tls(orders_url), transport=orders_transport, follow_redirects=False) as client:
             app.state.http = client
             stop_consumer = threading.Event()
             app.state.stop_consumer = stop_consumer
-            app.state.outbox_task = asyncio.create_task(
+            app.state.outbox_task = None if orders_transport is not None else asyncio.create_task(
                 outbox_relay_loop(database, rabbitmq_url, kafka_bootstrap_servers)
             )
             app.state.refund_consumer_thread = None
@@ -100,10 +81,11 @@ def create_app(db_path=None, orders_url=None, orders_transport=None, auth_url=No
             worker = app.state.refund_consumer_thread
             if worker is not None:
                 await asyncio.to_thread(worker.join, 5)
-            app.state.outbox_task.cancel()
-            await asyncio.gather(app.state.outbox_task, return_exceptions=True)
+            if app.state.outbox_task:
+                app.state.outbox_task.cancel()
+                await asyncio.gather(app.state.outbox_task, return_exceptions=True)
 
-    app = FastAPI(title="MSOA Payments — Contrat v9", version="9.0.0", lifespan=lifespan)
+    app = FastAPI(title="MSOA Payments — Contrat v16", version="16.0.0", lifespan=lifespan)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[value.strip() for value in os.getenv(
@@ -122,6 +104,7 @@ def create_app(db_path=None, orders_url=None, orders_transport=None, auth_url=No
         return JSONResponse(status_code=400, content={
             "message": "orderId is required and method must be CARD or CASH.", "status": 400})
 
+    @app.exception_handler(psycopg.OperationalError)
     @app.exception_handler(sqlite3.OperationalError)
     async def storage_error(request, exc):
         return JSONResponse(status_code=503, content={"message": "Payment storage is unavailable.", "status": 503})
@@ -131,6 +114,8 @@ def create_app(db_path=None, orders_url=None, orders_transport=None, auth_url=No
         return JSONResponse(status_code=500, content={"message": "Internal server error.", "status": 500})
 
     def remote(method, url, authorization, service, **kwargs):
+        if service == "Orders" and method != "GET" and os.getenv("ORDERS_TOKEN_FILE"):
+            authorization = "Bearer " + Path(os.environ["ORDERS_TOKEN_FILE"]).read_text().strip()
         headers = {"Authorization": authorization} if authorization else {}
         try:
             response = app.state.http.request(method, url, headers=headers, **kwargs)
@@ -151,8 +136,9 @@ def create_app(db_path=None, orders_url=None, orders_transport=None, auth_url=No
         return data
 
     def authenticate(request: Request):
-        # Le contrat autorise une phase sans validation tant qu'Auth n'est pas en place.
-        # Avec AUTH_URL configurée, le jeton est réellement validé par /api/auth/me.
+        if access.keys:
+            scope = "payments.read" if request.method == "GET" else "payments.write"
+            request.state.claims = access.check(request.headers.get("authorization", ""), scope)
         if not auth_url:
             return
         authorization = request.headers.get("authorization", "")
@@ -202,17 +188,21 @@ def create_app(db_path=None, orders_url=None, orders_transport=None, auth_url=No
             "paymentId": payment["id"],
         }
         if event_type == "PaymentSucceeded":
-            event.update({"amount": payment["amount"], "method": payment["method"]})
+            event.update({"amount": float(payment["amount"]), "method": payment["method"]})
         else:
             event["reason"] = reason or "Payment synchronization failed."
         return event
+
+    @app.get("/live")
+    def live():
+        return {"status": "ok"}
 
     @app.get("/health")
     def health():
         with connect() as db:
             db.execute("SELECT 1")
         return {"status": "ok", "service": "payments", "ordersUrl": orders_url,
-                "authValidation": bool(auth_url)}
+                "authValidation": bool(auth_url or access.keys)}
 
     @app.get("/api/payments", response_model=list[Payment], dependencies=[Depends(authenticate)])
     def list_payments():
@@ -233,24 +223,49 @@ def create_app(db_path=None, orders_url=None, orders_transport=None, auth_url=No
         url = orders_url + "/api/orders/" + quote(body.orderId, safe="")
         # Un seul paiement par commande, y compris en cas d'appels simultanés.
         with connect() as db:
-            if db.execute("SELECT id FROM payments WHERE order_id = ?", (body.orderId,)).fetchone():
-                raise HTTPException(409, "Payment already attempted for this order.")
-            order = get_order(url, body.orderId, authorization)
-            if order["status"] != "PENDING_PAYMENT":
-                raise HTTPException(409, "Order is not awaiting payment.")
-            amount = total(order)
-            db.execute("INSERT INTO payments VALUES (?, ?, ?, ?, 'PENDING', ?)",
-                       (str(uuid4()), body.orderId, amount, body.method,
-                        datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")))
+            existing = db.execute(SELECT + " WHERE order_id = ?", (body.orderId,)).fetchone()
+            if existing:
+                if existing["status"] != "PENDING" or existing["method"] != body.method:
+                    raise HTTPException(409, "Payment already attempted for this order.")
+                amount = float(existing["amount"])
+            else:
+                order = get_order(url, body.orderId, authorization)
+                if access.keys and order.get("userId") != request.state.claims["sub"] and "payments.manage" not in request.state.claims["scope"].split():
+                    raise HTTPException(403, "Not the owner of this order")
+                if order["status"] != "PENDING_PAYMENT":
+                    raise HTTPException(409, "Order is not awaiting payment.")
+                amount = total(order)
+                shipment_requested(order, body.orderId)
+                inserted = db.execute("INSERT INTO payments VALUES (?, ?, ?, ?, 'PENDING', ?) ON CONFLICT(order_id) DO NOTHING",
+                           (str(uuid4()), body.orderId, amount, body.method,
+                            datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")))
+                if not inserted.rowcount:
+                    raise HTTPException(409, "Payment already attempted for this order.")
 
         try:
             with connect() as db:
+                lock = " FOR UPDATE" if isinstance(db, Postgres) else ""
+                current = db.execute("SELECT status FROM payments WHERE order_id = ?" + lock,
+                                     (body.orderId,)).fetchone()
+                if current["status"] != "PENDING":
+                    raise HTTPException(409, "Payment already attempted for this order.")
+                if db.execute("SELECT 1 FROM cancellations WHERE order_id = ?", (body.orderId,)).fetchone():
+                    raise HTTPException(409, "Order cancelled")
                 # Relecture pour détecter une modification avant le PATCH.
                 order = get_order(url, body.orderId, authorization)
-                if order["status"] != "PENDING_PAYMENT" or total(order) != amount:
+                if access.keys and order.get("userId") != request.state.claims["sub"] and "payments.manage" not in request.state.claims["scope"].split():
+                    raise HTTPException(403, "Not the owner of this order")
+                if order["status"] not in ("PENDING_PAYMENT", "PAID") or total(order) != amount:
                     raise HTTPException(502, "Order changed before payment confirmation.")
                 shipment_message = shipment_requested(order, body.orderId)
-                updated = remote("PATCH", url + "/status", authorization, "Orders", json={"status": "PAID"})
+                try:
+                    updated = order if order["status"] == "PAID" else remote("PATCH", url + "/status", authorization, "Orders", json={"status": "PAID"})
+                except HTTPException as error:
+                    if error.status_code != 503:
+                        raise
+                    updated = get_order(url, body.orderId, authorization)
+                    if updated["status"] != "PAID" or total(updated) != amount:
+                        raise error
                 if updated.get("id") != body.orderId or updated.get("status") != "PAID":
                     raise HTTPException(502, "Orders did not confirm status PAID.")
                 db.execute("UPDATE payments SET status = 'SUCCESS' WHERE order_id = ?", (body.orderId,))
@@ -267,15 +282,16 @@ def create_app(db_path=None, orders_url=None, orders_transport=None, auth_url=No
                 )
                 return payment
         except Exception as exc:
-            # L'intention est déjà durable ; aucun échec du PATCH ne reste SUCCESS.
+            if not isinstance(exc, HTTPException) or exc.status_code in (401, 403, 503):
+                # Unknown outcome: never publish failure for a lost confirmation.
+                raise
             with connect() as db:
-                row = db.execute(
-                    "SELECT id, order_id AS orderId, amount, method, status, created_at AS createdAt "
-                    "FROM payments WHERE order_id = ?", (body.orderId,)
-                ).fetchone()
-                if row is not None:
+                row = db.execute(SELECT + " WHERE order_id = ?", (body.orderId,)).fetchone()
+                if row is not None and db.execute(
+                    "UPDATE payments SET status = 'FAILED' WHERE order_id = ? AND status = 'PENDING'",
+                    (body.orderId,)
+                ).rowcount:
                     payment = dict(row)
-                    db.execute("UPDATE payments SET status = 'FAILED' WHERE order_id = ?", (body.orderId,))
                     event = payment_event(payment, "PaymentFailed",
                         str(exc.detail) if isinstance(exc, HTTPException) else "Payment synchronization failed.")
                     db.execute(
@@ -284,6 +300,21 @@ def create_app(db_path=None, orders_url=None, orders_transport=None, auth_url=No
                         (event["eventId"], body.orderId, json.dumps(event, ensure_ascii=False), payment["createdAt"]),
                     )
             raise
+
+    @app.post("/api/payments/order/{orderId}/refund", response_model=Payment)
+    def refund(orderId: str, request: Request):
+        from messaging import cancel_payment
+        if not access.keys:
+            raise HTTPException(403, "Refunds require JWT")
+        access.check(request.headers.get("authorization", ""), "payments.refund")
+        with connect() as db:
+            row = db.execute(SELECT + " WHERE order_id = ?", (orderId,)).fetchone()
+            if not row:
+                raise HTTPException(404, "Payment not found")
+            if row["status"] not in ("SUCCESS", "REFUNDED"):
+                raise HTTPException(409, "Payment cannot be refunded")
+            cancel_payment(db, orderId)
+            return dict(db.execute(SELECT + " WHERE order_id = ?", (orderId,)).fetchone())
 
     return app
 

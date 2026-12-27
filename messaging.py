@@ -3,7 +3,7 @@
 import asyncio
 import json
 import logging
-import sqlite3
+from storage import Postgres, transaction
 import threading
 from datetime import datetime, timezone
 
@@ -15,9 +15,10 @@ def utc_now():
 
 
 def ensure_outbox_tables(db):
-    db.execute("""
+    identity = "BIGSERIAL PRIMARY KEY" if isinstance(db, Postgres) else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    db.execute(f"""
         CREATE TABLE IF NOT EXISTS rabbit_outbox (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            id {identity},
             message_id TEXT NOT NULL UNIQUE,
             order_id TEXT NOT NULL,
             payload TEXT NOT NULL,
@@ -26,9 +27,9 @@ def ensure_outbox_tables(db):
         )
     """)
     db.execute("CREATE INDEX IF NOT EXISTS idx_rabbit_outbox_pending ON rabbit_outbox(published_at, id)")
-    db.execute("""
+    db.execute(f"""
         CREATE TABLE IF NOT EXISTS kafka_outbox (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            id {identity},
             event_id TEXT NOT NULL UNIQUE,
             order_id TEXT NOT NULL,
             payload TEXT NOT NULL,
@@ -40,19 +41,16 @@ def ensure_outbox_tables(db):
 
 
 def pending_rows(database, table, limit=25):
-    with sqlite3.connect(database, timeout=10) as db:
-        db.row_factory = sqlite3.Row
+    with transaction(database) as db:
         return [dict(row) for row in db.execute(
             f"SELECT * FROM {table} WHERE published_at IS NULL ORDER BY id LIMIT ?", (limit,)
         )]
 
 
 def mark_published(database, table, row_id):
-    with sqlite3.connect(database, timeout=10) as db:
-        db.execute("BEGIN IMMEDIATE")
+    with transaction(database) as db:
         db.execute(f"UPDATE {table} SET published_at = ? WHERE id = ? AND published_at IS NULL",
                    (utc_now(), row_id))
-        db.commit()
 
 
 def publish_rabbit_batch(database, rabbitmq_url):
@@ -132,7 +130,33 @@ async def outbox_relay_loop(database, rabbitmq_url, kafka_bootstrap_servers):
         await asyncio.sleep(5 if had_error else 2)
 
 
-def order_cancelled_consumer(database, bootstrap_servers, stop_event: threading.Event):
+def cancel_payment(db, order_id):
+    if isinstance(db, Postgres):
+        db.execute("SELECT id FROM payments WHERE order_id = ? FOR UPDATE", (order_id,))
+    row = db.execute("UPDATE payments SET status = 'REFUNDED' "
+                     "WHERE order_id = ? AND status = 'SUCCESS' RETURNING id, amount, method",
+                     (order_id,)).fetchone()
+    db.execute("INSERT INTO cancellations VALUES (?, ?) ON CONFLICT DO NOTHING", (order_id, utc_now()))
+    if row:
+        from uuid import uuid4
+        event = dict(eventId=str(uuid4()), orderId=order_id, paymentId=row["id"],
+                     occurredAt=utc_now(), type="PaymentRefunded", amount=float(row["amount"]),
+                     method=row["method"])
+        db.execute("INSERT INTO kafka_outbox(event_id, order_id, payload, created_at) VALUES (?, ?, ?, ?)",
+                   (event["eventId"], order_id, json.dumps(event), event["occurredAt"]))
+    return row is not None
+
+
+def order_cancelled_consumer(database, bootstrap_servers, stop_event):
+    while not stop_event.is_set():
+        try:
+            consume_orders(database, bootstrap_servers, stop_event)
+        except Exception:
+            logger.warning("Retrying orders consumer")
+            stop_event.wait(5)
+
+
+def consume_orders(database, bootstrap_servers, stop_event: threading.Event):
     from kafka import KafkaConsumer
 
     servers = [item.strip() for item in bootstrap_servers.split(",") if item.strip()]
@@ -153,14 +177,8 @@ def order_cancelled_consumer(database, bootstrap_servers, stop_event: threading.
                     if isinstance(event, dict) and event.get("type") == "OrderCancelled":
                         order_id = event.get("orderId")
                         if isinstance(order_id, str) and order_id:
-                            with sqlite3.connect(database, timeout=10) as db:
-                                db.execute("BEGIN IMMEDIATE")
-                                db.execute(
-                                    "UPDATE payments SET status = 'REFUNDED' "
-                                    "WHERE order_id = ? AND status = 'SUCCESS'",
-                                    (order_id,),
-                                )
-                                db.commit()
+                            with transaction(database) as db:
+                                cancel_payment(db, order_id)
             if records:
                 consumer.commit()
     except Exception:

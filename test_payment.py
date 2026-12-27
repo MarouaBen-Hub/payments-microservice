@@ -167,19 +167,28 @@ class PaymentTests(unittest.TestCase):
         self.error(self.pay(), 502)
         self.assertEqual(self.client.get("/api/payments/order/order-123").json()["status"], "FAILED")
 
-    def test_timeout_after_commit_sets_failed_without_replay(self):
+    def test_timeout_after_commit_reconciles_without_replay(self):
         self.orders.patch_error = "timeout_after_commit"
-        self.error(self.pay(), 503)
+        self.assertEqual(self.pay().status_code, 201)
         self.assertEqual(self.orders.order["status"], "PAID")
-        self.assertEqual(self.client.get("/api/payments/order/order-123").json()["status"], "FAILED")
+        self.assertEqual(self.client.get("/api/payments/order/order-123").json()["status"], "SUCCESS")
         self.error(self.pay(), 409)
         self.assertEqual(self.orders.patches, 1)
 
-    def test_timeout_before_commit_sets_failed(self):
+    def test_timeout_before_commit_stays_pending(self):
         self.orders.patch_error = "timeout_before_commit"
         self.error(self.pay(), 503)
         self.assertEqual(self.orders.order["status"], "PENDING_PAYMENT")
-        self.assertEqual(self.client.get("/api/payments/order/order-123").json()["status"], "FAILED")
+        self.assertEqual(self.client.get("/api/payments/order/order-123").json()["status"], "PENDING")
+
+    def test_retry_pending_reuses_payment(self):
+        self.orders.patch_error = "timeout_before_commit"
+        self.error(self.pay(), 503)
+        original = self.client.get("/api/payments").json()[0]
+        self.orders.patch_error = None
+        response = self.pay()
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()["id"], original["id"])
 
     def test_authorization_forwarded_to_orders(self):
         self.assertEqual(self.pay(headers={"Authorization": "Bearer demo-token"}).status_code, 201)
