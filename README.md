@@ -72,3 +72,6 @@ python -m venv .venv
 ~~~
 
 Exécuter les tests dans un environnement sans variables de production. Les tests utilisent un double HTTP Orders, des clés RSA éphémères et une base temporaire.
+
+### Client comptable
+Configurer le retour exact http://127.0.0.1:8765/callback côté Keycloak. Définir JWT_ISSUER, ACCOUNTANT_CLIENT_ID et PAYMENTS_API (URL HTTPS de base de la Gateway) dans le terminal. Exécuter python integration/accountant.py. Le navigateur ouvre la connexion et le client affiche seulement le statut HTTP et le nombre de transactions. Aucun jeton n’est sauvegardé.
