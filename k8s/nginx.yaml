@@ -1,0 +1,28 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: payments-nginx}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: payments-nginx}
+  template:
+    metadata:
+      labels: {app: payments-nginx}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: nginx
+          image: nginx:1.28-alpine
+          ports: [{containerPort: 8080}]
+          volumeMounts:
+            - {name: configuration, mountPath: /etc/nginx/conf.d, readOnly: true}
+      volumes:
+        - name: configuration
+          configMap: {name: payments-nginx}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: payments-nginx}
+spec:
+  selector: {app: payments-nginx}
+  ports: [{port: 8080, targetPort: 8080}]

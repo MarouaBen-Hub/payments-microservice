@@ -1,0 +1,77 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: payments
+spec:
+  replicas: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
+  selector:
+    matchLabels: {app: payments}
+  template:
+    metadata:
+      labels: {app: payments}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: payments
+          image: maroua2026/payments-microservice:16.0.0
+          ports: [{name: http, containerPort: 8085}]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          envFrom:
+            - secretRef: {name: payments-config}
+          env:
+            - {name: REQUIRE_JWT, value: "true"}
+            - {name: KAFKA_CONSUME_ORDER_CANCELLED, value: "true"}
+            - {name: ORDERS_CA, value: /tls/ca.crt}
+            - {name: ORDERS_KEY, value: /tls/tls.key}
+            - {name: ORDERS_CERT, value: /tls/tls.crt}
+          volumeMounts:
+            - {name: tls, mountPath: /tls, readOnly: true}
+          resources:
+            requests: {cpu: 200m, memory: 128Mi}
+            limits: {cpu: "1", memory: 512Mi}
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+            timeoutSeconds: 4
+          livenessProbe:
+            httpGet: {path: /live, port: http}
+          startupProbe:
+            httpGet: {path: /live, port: http}
+            failureThreshold: 30
+            periodSeconds: 3
+      volumes:
+        - name: tls
+          secret: {secretName: payments-client-tls}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: payments
+spec:
+  type: ClusterIP
+  selector: {app: payments}
+  ports: [{name: http, port: 8085, targetPort: http}]
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: payments
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: payments}
+  minReplicas: 1
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: {type: Utilization, averageUtilization: 70}

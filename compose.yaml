@@ -1,0 +1,33 @@
+services:
+  payments:
+    image: maroua2026/payments-microservice:16.0.0
+    build: .
+    ports: ["127.0.0.1:8085:8085"]
+    depends_on:
+      payments-db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://payments:${PAYMENTS_PASSWORD:?set PAYMENTS_PASSWORD}@payments-db:5432/payments_db
+      ORDERS_URL: ${ORDERS_URL:-http://order:8084}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      KAFKA_CONSUME_ORDER_CANCELLED: "true"
+      RABBITMQ_URL: ${RABBITMQ_URL:?set RABBITMQ_URL}
+      REQUIRE_JWT: ${REQUIRE_JWT:-true}
+      JWT_ISSUER: ${JWT_ISSUER:-}
+      JWKS_URL: ${JWKS_URL:-}
+      JWT_AUDIENCE: payments
+  payments-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: payments
+      POSTGRES_PASSWORD: ${PAYMENTS_PASSWORD:?set PAYMENTS_PASSWORD}
+      POSTGRES_DB: payments_db
+    volumes:
+      - payments-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -U payments -d payments_db"]
+      interval: 4s
+      timeout: 3s
+      retries: 20
+volumes:
+  payments-data: {}

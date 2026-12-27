@@ -1,137 +1,74 @@
-# Microservice Payments — TP E-commerce MSOA
+# Payments • Labs 3–9
 
-API REST Python de simulation des paiements, alignée sur le contrat d'équipe v9.
-FastAPI, SQLite et HTTPX. Port : **8085**.
+Microservice de simulation FastAPI, port 8085. Le contrat de référence est le fichier V16.
+La branche V9 fournit les premiers relais RabbitMQ et Kafka. Les fichiers texte V4 et les résultats historiques ne constituent pas une validation de cette version.
 
-## Fonctionnalités
+## Exécuter la démo isolée
 
-- `GET /api/payments` : lister les paiements.
-- `GET /api/payments/order/{orderId}` : consulter le paiement d'une commande.
-- `POST /api/payments` : simuler un paiement par `CARD` ou `CASH`.
-- Lire le montant auprès d'Orders et faire passer la commande à `PAID` par REST.
-- Enregistrer `SUCCESS` après confirmation, ou `FAILED` si la synchronisation échoue.
-- Refuser un deuxième paiement pour une même commande avec HTTP 409.
-- Autoriser le frontend Vite via CORS, et conserver les données dans SQLite.
-- Publier `ShipmentRequested` vers RabbitMQ et les événements de paiement vers Kafka.
-- Conserver ces publications dans des outboxes SQLite et les réessayer en arrière-plan.
+Docker Desktop en mode Linux, PowerShell depuis la racine. Utiliser un nouveau projet Compose pour chaque essai car la commande de démonstration ne peut être encaissée qu’une fois. Garder le même mot de passe pour réutiliser un volume.
 
-## Installation et lancement
+~~~powershell
+$env:PAYMENTS_PASSWORD = [guid]::NewGuid().ToString('N')
+$env:RABBITMQ_URL = 'amqp://rabbitmq'
+$env:COMPOSE_PROJECT_NAME = 'paydemo' + (Get-Random)
+docker compose -f compose.yaml -f compose.test.yaml config -q
+docker compose -f compose.yaml -f compose.test.yaml up -d --build --wait
+Get-Content integration/check.py -Raw | docker compose -f compose.yaml -f compose.test.yaml exec -T payments python -
+docker compose -f compose.yaml -f compose.test.yaml down
+~~~
 
-Prérequis : Python 3.10 ou plus récent. Dans PowerShell, se placer **dans le dossier
-qui contient `main.py` et `requirements.txt`**, puis exécuter :
+Cette démo désactive JWT sur une pile locale et monte un double Orders. Elle utilise PostgreSQL, RabbitMQ et Kafka. Le contrôle consomme un message de test et annule la commande. Ne jamais le lancer sur la pile partagée. La documentation interactive est sur http://127.0.0.1:8085/docs.
 
-```powershell
+## Contrat HTTP et intégration
+
+| Méthode | Chemin | Permission |
+|---|---|---|
+| GET | /api/payments | payments.read |
+| GET | /api/payments/order/{orderId} | payments.read |
+| POST | /api/payments | payments.write et propriétaire, ou payments.write avec payments.manage |
+| POST | /api/payments/order/{orderId}/refund | payments.refund avec JWT |
+| GET | /live et /health | Sondes publiques |
+
+Envoyer {"orderId":"order-123","method":"CARD"} ou CASH. Le montant vient exclusivement du total Orders. Conserver total numérique pour les anciens consommateurs pendant toute transition de prix. La création renvoie 201, une demande invalide 400, une commande absente 404 et une seconde tentative terminée 409. Après un délai dépassé, relire l’état avant de répéter la même requête. Une intention PENDING réutilise le même identifiant. Ne jamais rejouer un débit externe.
+
+Pour la pile du groupe, ajouter compose.yaml comme fichier complémentaire après le Compose de la branche infraStructure, avec un chemin absolu pour le contexte de construction si nécessaire. Utiliser --no-build après téléchargement de l’image. Le DNS Compose résout order:8084, payments:8085, kafka:29092 et rabbitmq:5672. Le frontend utilise la Gateway sur localhost:8180. Le routage actuel est statique. Une instance Eureka et sa configuration nécessitent une intégration d’équipe.
+
+Recopier .env.example dans .env et renseigner les valeurs locales. Le compte RabbitMQ doit avoir accès au vhost et à shipping_requests. Utiliser un mot de passe PostgreSQL aléatoire compatible URL. La pile commune doit fournir Orders, RabbitMQ et Kafka. Ne pas utiliser compose.test.yaml dans cette pile.
+
+## Données et compensation
+
+L’index unique order_id et le verrou PostgreSQL sérialisent les tentatives concurrentes. La transaction de succès écrit aussi les deux outbox. Les relais assurent une livraison au moins une fois. Dédupliquer côté Shipping par messageId et orderId, côté Analytics par eventId. Les évènements PaymentSucceeded et PaymentFailed sont envoyés sur payments avec la clé orderId. ShipmentRequested est persistant sur shipping_requests. OrderCancelled sur orders déclenche le remboursement idempotent. L’évènement complémentaire PaymentRefunded doit être pris en charge par Analytics pour déduire le montant du chiffre d’affaires. La coordination de l’annulation et du stock appartient à Orders.
+
+En local, sans DATABASE_URL, le stockage utilise SQLite. Pour migrer, arrêter les écritures et les relais, sauvegarder le fichier SQLite, préparer une base PostgreSQL vide, définir DATABASE_URL et exécuter python migrate.py data/payments.db. L’import vérifie les compteurs et la somme dans une transaction. Comparer les statuts et les commandes avant de basculer. Conserver la source en lecture seule. Le Compose de test ne configure pas de réplica PostgreSQL. Pour la haute disponibilité, utiliser un primaire avec réplication synchrone et bascule contrôlée.
+
+## Sécurité
+
+L’image exige JWT par défaut. Configurer JWT_ISSUER, JWT_AUDIENCE et JWKS_URL avec Keycloak. Les clés publiques RS256 sont mises en cache. Les permissions sont lues dans scope. Réserver payments.read au comptable ou aux lecteurs habilités à consulter toutes les transactions. Créer un client public Keycloak avec Authorization Code et PKCE S256, une URI de retour exacte, une audience payments et le seul scope métier payments.read. Vérifier GET 200 et remboursement 403, puis relire le paiement. Ne jamais fournir de secret au navigateur.
+
+Configurer ORDERS_URL en HTTPS avec ORDERS_CA, ORDERS_CERT et ORDERS_KEY pour présenter un certificat client. Pour les écritures, ORDERS_TOKEN_FILE peut pointer vers un jeton de service renouvelé par le déploiement. Sinon l’en-tête reçu est transmis. Le serveur Orders doit vérifier l’identité de Payments. Pour le trafic entrant, terminer mTLS dans le proxy du cluster. Les certificats et le provisionnement du fournisseur d’identité relèvent de l’environnement partagé.
+
+## Kubernetes
+
+Dans le namespace cible, fournir payments-config (DATABASE_URL PostgreSQL, ORDERS_URL HTTPS, RABBITMQ_URL, KAFKA_BOOTSTRAP_SERVERS, JWT_ISSUER, JWKS_URL et JWT_AUDIENCE) et payments-client-tls (tls.crt, tls.key et ca.crt). Installer Metrics Server et vérifier les droits de téléchargement de l’image.
+
+~~~powershell
+kubectl -n payments-lab apply -f k8s/payments.yaml
+kubectl -n payments-lab rollout status deployment/payments
+kubectl -n payments-lab get pods -o wide
+./k8s/nginx.ps1 -Namespace payments-lab
+kubectl -n payments-lab port-forward service/payments-nginx 18085:8080
+~~~
+
+Dans un autre terminal PowerShell 7, lancer ./k8s/load.ps1 -Workers 1 puis -Workers 12 et observer kubectl -n payments-lab top pods et kubectl -n payments-lab get hpa -w. Le HPA vise 70 % de 200m. Avec trois Pods, 40m donne 20 % et un Pod souhaité, 180m donne 90 % et quatre Pods souhaités. Ce sont des prévisions. La stabilisation et les mesures déterminent le résultat réel.
+
+Le script NGINX lit les IP prêtes et donne des poids 3, 2, 1 pour simuler des capacités différentes. Observer X-Payments-Pod sur /live. Régénérer après remplacement ou changement de nombre de Pods. Le Service ClusterIP reste le chemin stable. RollingUpdate évite de doubler toute la capacité comme Blue/Green. Canary exige un routage de versions. En cas d’incident, utiliser kubectl -n payments-lab rollout undo deployment/payments avec un schéma compatible.
+
+## Tests locaux Python
+
+~~~powershell
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-$env:ORDERS_URL = 'http://localhost:8084'
-.\.venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8085
-```
+.venv/Scripts/python -m pip install -r requirements-dev.txt
+.venv/Scripts/python -m unittest test_payment test_contract
+~~~
 
-Garder le terminal ouvert. Documentation interactive : http://localhost:8085/docs.
-SQLite crée `data/payments.db`. Aucune base existante n'est nécessaire dans le dépôt.
-
-## Contrat et communications
-
-Requête de paiement :
-
-```json
-{"orderId":"order-123","method":"CARD"}
-```
-
-Les deux champs sont obligatoires. Le client n'envoie pas le montant.
-Payments lit `GET http://localhost:8084/api/orders/{id}`, vérifie
-`PENDING_PAYMENT`, enregistre un paiement `PENDING`, puis appelle
-`PATCH /api/orders/{id}/status` avec `{"status":"PAID"}`.
-
-Une réponse 201 contient `id`, `orderId`, `amount` numérique, `method`,
-`status: "SUCCESS"` et `createdAt` UTC. Les erreurs utilisent
-`{"message":"...","status":400}` avec le code HTTP correspondant.
-
-Après le succès de la mise à jour de commande vers `PAID`, Payments écrit
-`ShipmentRequested` pour la file RabbitMQ durable `shipping_requests` et
-`PaymentSucceeded` pour le topic Kafka `payments`. Le paiement ne dépend pas
-de la disponibilité des brokers : les messages restent en outbox et sont
-réessayés jusqu'à confirmation. La livraison est au moins une fois ; Shipping
-doit dédoublonner par `orderId`, et les consommateurs Kafka par `eventId`.
-
-Paramètres locaux par défaut : `RABBITMQ_URL=amqp://guest:guest@localhost:5672/`
-et `KAFKA_BOOTSTRAP_SERVERS=localhost:9092`. Créer le topic Kafka `payments`
-avant le premier usage. Le consommateur Kafka de `OrderCancelled` est
-facultatif et désactivé par défaut ; l'activer avec
-`KAFKA_CONSUME_ORDER_CANCELLED=true` pour passer un paiement SUCCESS à
-REFUNDED. Aucun endpoint REST de remboursement n'est ajouté.
-
-Les tables `rabbit_outbox` et `kafka_outbox` sont ajoutées automatiquement à
-la base SQLite existante ; les paiements historiques sont conservés.
-
-## Démonstration autonome
-
-Le fichier `demo_orders.py` est un **double de test**, avec `order-123` préchargée.
-Il permet de tester Payments sans attendre le service Orders du groupe.
-
-Terminal A, dans ce dossier :
-
-```powershell
-.\.venv\Scripts\python.exe -m uvicorn demo_orders:app --host 127.0.0.1 --port 18084
-```
-
-Terminal B, dans ce dossier :
-
-```powershell
-$env:ORDERS_URL = 'http://127.0.0.1:18084'
-$env:PAYMENT_DB = 'data/demo.db'
-$env:AUTH_URL = ''
-.\.venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8085
-```
-
-Terminal C :
-
-```powershell
-Invoke-RestMethod -Uri 'http://127.0.0.1:8085/api/payments' -Method Post -ContentType 'application/json' -Body '{"orderId":"order-123","method":"CARD"}'
-Invoke-RestMethod -Uri 'http://127.0.0.1:18084/api/orders/order-123'
-```
-
-Attendu : paiement `SUCCESS`, montant 249.90, commande `PAID`.
-Un deuxième POST renvoie 409. Le double ne remplace pas l'implémentation Orders.
-
-## Tests et résultats
-
-```powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
-.\.venv\Scripts\python.exe -m unittest -v
-.\.venv\Scripts\python.exe smoke_test.py
-```
-
-Les journaux fournis montrent une validation v4 historique (**22 tests réussis
-le 18 novembre 2026**) et un essai avec deux serveurs HTTP et un double Orders.
-Journaux : [tests](test-results.txt), [test HTTP](smoke-results.txt).
-
-La démonstration manuelle du 19 novembre 2026 a confirmé un paiement `SUCCESS`,
-la commande `PAID` et le refus du doublon (409), avec le double Orders.
-La messagerie v9 et l'intégration avec le vrai Orders du groupe restent à valider.
-
-## Intégration au frontend
-
-Appliquer [la configuration fournie](integration/backend.js) uniquement dans
-`src/config/backend.js` du frontend, en conservant les autres choix du groupe.
-`ORDERS` et `PAYMENTS` doivent être en `rest` : Python n'accède pas aux commandes
-mock stockées dans le navigateur. En v9, le navigateur utilise Gateway sur le
-port 8080 ; Payments appelle Orders par son URL interne sur le port 8084.
-Les composants React ne sont pas modifiés.
-
-CORS autorise `http://localhost:5173` et `http://127.0.0.1:5173`.
-Configurer `CORS_ORIGINS` pour une autre origine.
-Configurer `AUTH_URL=http://localhost:8081` pour valider les jetons via
-`GET /api/auth/me` quand Auth est opérationnel. Sans cette variable, les essais
-locaux fonctionnent sans validation Auth, comme prévu par la phase de TP.
-
-## Limites de synchronisation
-
-Si Orders applique le PATCH mais que sa réponse est perdue, le paiement reste
-`FAILED` et une vérification manuelle est nécessaire. Un arrêt brutal peut laisser
-`PENDING`. La synchronisation Orders/Payments n'est pas une transaction
-distribuée. Les outboxes garantissent la reprise des publications RabbitMQ et
-Kafka après redémarrage. Aucun débit bancaire réel n'est effectué.
-
-Guides détaillés : [lancement](LANCEMENT_PAYMENT.txt) et
-[résultats](RESULTATS_TESTS_PAYMENT.txt).
+Exécuter les tests dans un environnement sans variables de production. Les tests utilisent un double HTTP Orders, des clés RSA éphémères et une base temporaire.
