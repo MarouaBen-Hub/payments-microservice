@@ -5,7 +5,7 @@ import time
 
 import httpx
 import pika
-from kafka import KafkaConsumer, KafkaProducer
+from kafka import KafkaConsumer, KafkaProducer, TopicPartition
 
 assert os.environ["REQUIRE_JWT"] == "false"
 base = "http://127.0.0.1:8085/api/payments"
@@ -18,8 +18,10 @@ assert payment["amount"] == 249.9 and payment["status"] == "SUCCESS"
 assert httpx.post(base, json=body).status_code == 409
 print("PostgreSQL and Orders OK", flush=True)
 servers = os.environ["KAFKA_BOOTSTRAP_SERVERS"]
-consumer = KafkaConsumer("payments", bootstrap_servers=servers, auto_offset_reset="earliest",
+consumer = KafkaConsumer( bootstrap_servers=servers, auto_offset_reset="earliest",
                          consumer_timeout_ms=45000, enable_auto_commit=False)
+consumer.assign([TopicPartition("payments", 0)])
+consumer.seek_to_beginning()
 success = next(json.loads(record.value) for record in consumer if record.key == order.encode())
 assert success["type"] == "PaymentSucceeded" and success["paymentId"] == payment["id"]
 consumer.close()
