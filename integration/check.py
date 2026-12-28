@@ -54,3 +54,8 @@ for _ in range(45):
 else:
     raise AssertionError("Cancellation not consumed")
 print("Kafka cancellation and refund OK")
+declined = {"orderId": "order-declined", "method": "CARD"}
+assert httpx.post(base, json=declined, timeout=15).status_code == 409
+assert httpx.get(base + "/order/order-declined").json()["status"] == "FAILED"
+assert httpx.get("http://order:8084/api/orders/order-declined").json()["status"] == "CANCELLED"
+print("Definitive decline and Orders compensation OK")

@@ -2,6 +2,8 @@ import json
 import os
 import tempfile
 import time
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -14,6 +16,33 @@ from fastapi.testclient import TestClient
 from main import create_app
 from storage import transaction
 from test_payment import OrdersDouble
+
+
+class DiscoveryTests(unittest.TestCase):
+    def test_gateway_registration(self):
+        seen = []
+        received = threading.Event()
+
+        class Gateway(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                seen.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+                self.send_response(204)
+                self.end_headers()
+                received.set()
+
+        with HTTPServer(("127.0.0.1", 0), Gateway) as server, tempfile.TemporaryDirectory() as tmp:
+            server.timeout = 8
+            thread = threading.Thread(target=server.handle_request, daemon=True)
+            thread.start()
+            with patch.dict(os.environ, REGISTRY_URL=f"http://127.0.0.1:{server.server_port}",
+                            REGISTRY_NAME="payments", PAYMENTS_ADDRESS="http://payments:8085"):
+                with TestClient(create_app(Path(tmp) / "demo.db", orders_transport=httpx.MockTransport(OrdersDouble().handle))):
+                    self.assertTrue(received.wait(8))
+            thread.join(2)
+        self.assertEqual(seen, [("/registry/register", {"name": "payments", "address": "http://payments:8085"})])
 
 
 class ContractTests(unittest.TestCase):

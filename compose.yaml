@@ -1,7 +1,6 @@
 services:
   payments:
-    image: maroua2026/payments-microservice:16.0.0
-    build: .
+    image: maroua2026/payments-microservice:16.0.1
     ports: ["127.0.0.1:8085:8085"]
     depends_on:
       payments-db:
@@ -15,7 +14,10 @@ services:
       REQUIRE_JWT: ${REQUIRE_JWT:-true}
       JWT_ISSUER: ${JWT_ISSUER:-}
       JWKS_URL: ${JWKS_URL:-}
-      JWT_AUDIENCE: payments
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-payments}
+      REGISTRY_URL: ${REGISTRY_URL:-}
+      REGISTRY_NAME: ${REGISTRY_NAME:-payments}
+      PAYMENTS_ADDRESS: ${PAYMENTS_ADDRESS:-http://payments:8085}
   payments-db:
     image: postgres:16-alpine
     environment:

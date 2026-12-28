@@ -22,6 +22,7 @@ def migrate(source, target):
             ("rabbit_outbox", "message_id,order_id,payload,created_at,published_at"),
             ("kafka_outbox", "event_id,order_id,payload,created_at,published_at"),
             ("cancellations", "order_id,received_at"),
+            ("declined_orders", "order_id,created_at"),
         ]:
             if dest.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone():
                 raise ValueError("Target must be empty")

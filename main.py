@@ -43,6 +43,10 @@ class Payment(BaseModel):
     createdAt: str
 
 
+class Declined(HTTPException):
+    """Definitive refusal by the simulator, distinct from a network failure."""
+
+
 def create_app(db_path=None, orders_url=None, orders_transport=None, auth_url=None,
                rabbitmq_url=None, kafka_bootstrap_servers=None, enable_refund_consumer=None):
     database = Path(db_path or os.getenv("PAYMENT_DB", Path(__file__).parent / "data" / "payments.db"))
@@ -59,15 +63,37 @@ def create_app(db_path=None, orders_url=None, orders_transport=None, auth_url=No
     def connect():
         return transaction(database)
 
+    async def register(url):
+        entry = {"name": os.getenv("REGISTRY_NAME", "payments"),
+                 "address": os.getenv("PAYMENTS_ADDRESS", "http://payments:8085")}
+        async with httpx.AsyncClient(timeout=5, trust_env=False) as client:
+            while True:
+                try:
+                    result = await client.post(url.rstrip("/") + "/registry/register", json=entry)
+                    result.raise_for_status()
+                except httpx.HTTPError:
+                    import logging
+                    logging.getLogger(__name__).warning("Registration pending, retrying in 10s")
+                    await asyncio.sleep(10)
+                else:
+                    await asyncio.sleep(60)
+
     @asynccontextmanager
     async def lifespan(app):
-        initialize(database)
+        for attempt in range(12):
+            try:
+                initialize(database)
+                break
+            except psycopg.OperationalError:
+                if attempt == 11:
+                    raise
+                await asyncio.sleep(2)
         with httpx.Client(trust_env=False, timeout=5, verify=orders_tls(orders_url), transport=orders_transport, follow_redirects=False) as client:
             app.state.http = client
             stop_consumer = threading.Event()
             app.state.stop_consumer = stop_consumer
             app.state.outbox_task = None if orders_transport is not None else asyncio.create_task(
-                outbox_relay_loop(database, rabbitmq_url, kafka_bootstrap_servers)
+                outbox_relay_loop(database, rabbitmq_url, kafka_bootstrap_servers, notify_declines)
             )
             app.state.refund_consumer_thread = None
             if enable_refund_consumer:
@@ -76,7 +102,12 @@ def create_app(db_path=None, orders_url=None, orders_transport=None, auth_url=No
                     name="payments-order-cancelled-consumer", daemon=True)
                 worker.start()
                 app.state.refund_consumer_thread = worker
+            registry = os.getenv("REGISTRY_URL")
+            registration = asyncio.create_task(register(registry)) if registry else None
             yield
+            if registration:
+                registration.cancel()
+                await asyncio.gather(registration, return_exceptions=True)
             stop_consumer.set()
             worker = app.state.refund_consumer_thread
             if worker is not None:
@@ -85,7 +116,7 @@ def create_app(db_path=None, orders_url=None, orders_transport=None, auth_url=No
                 app.state.outbox_task.cancel()
                 await asyncio.gather(app.state.outbox_task, return_exceptions=True)
 
-    app = FastAPI(title="MSOA Payments — Contrat v16", version="16.0.0", lifespan=lifespan)
+    app = FastAPI(title="MSOA Payments — Contrat v16", version="16.0.1", lifespan=lifespan)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[value.strip() for value in os.getenv(
@@ -134,6 +165,21 @@ def create_app(db_path=None, orders_url=None, orders_transport=None, auth_url=No
         if not isinstance(data, dict):
             raise HTTPException(502, f"{service} service returned an invalid response.")
         return data
+
+    def notify_declines():
+        # Orders accepts a repeated cancellation. Do not persist customer tokens.
+        with connect() as db:
+            pending = db.execute("SELECT order_id FROM declined_orders ORDER BY created_at LIMIT 10").fetchall()
+        for item in pending:
+            oid = item["order_id"]
+            url = orders_url + "/api/orders/" + quote(oid, safe="") + "/payment-failed"
+            try:
+                result = remote("POST", url, None, "Orders")
+            except (HTTPException, OSError):
+                continue
+            if result.get("id") == oid and result.get("status") == "CANCELLED":
+                with connect() as db:
+                    db.execute("DELETE FROM declined_orders WHERE order_id = ?", (oid,))
 
     def authenticate(request: Request):
         if access.keys:
@@ -258,6 +304,8 @@ def create_app(db_path=None, orders_url=None, orders_transport=None, auth_url=No
                 if order["status"] not in ("PENDING_PAYMENT", "PAID") or total(order) != amount:
                     raise HTTPException(502, "Order changed before payment confirmation.")
                 shipment_message = shipment_requested(order, body.orderId)
+                if order["status"] == "PENDING_PAYMENT" and body.orderId == os.getenv("SIMULATE_DECLINE_ORDER_ID"):
+                    raise Declined(409, "Payment declined.")
                 try:
                     updated = order if order["status"] == "PAID" else remote("PATCH", url + "/status", authorization, "Orders", json={"status": "PAID"})
                 except HTTPException as error:
@@ -292,6 +340,9 @@ def create_app(db_path=None, orders_url=None, orders_transport=None, auth_url=No
                     (body.orderId,)
                 ).rowcount:
                     payment = dict(row)
+                    if isinstance(exc, Declined):
+                        db.execute("INSERT INTO declined_orders VALUES (?, ?) ON CONFLICT DO NOTHING",
+                                   (body.orderId, payment["createdAt"]))
                     event = payment_event(payment, "PaymentFailed",
                         str(exc.detail) if isinstance(exc, HTTPException) else "Payment synchronization failed.")
                     db.execute(
@@ -299,6 +350,8 @@ def create_app(db_path=None, orders_url=None, orders_transport=None, auth_url=No
                         "ON CONFLICT(event_id) DO NOTHING",
                         (event["eventId"], body.orderId, json.dumps(event, ensure_ascii=False), payment["createdAt"]),
                     )
+            if isinstance(exc, Declined):
+                notify_declines()
             raise
 
     @app.post("/api/payments/order/{orderId}/refund", response_model=Payment)

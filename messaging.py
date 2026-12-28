@@ -113,21 +113,34 @@ def publish_kafka_batch(database, bootstrap_servers):
         producer.close(timeout=10)
 
 
-async def outbox_relay_loop(database, rabbitmq_url, kafka_bootstrap_servers):
-    while True:
-        had_error = False
-        for name, operation, args in (
-            ("RabbitMQ", publish_rabbit_batch, (database, rabbitmq_url)),
-            ("Kafka", publish_kafka_batch, (database, kafka_bootstrap_servers)),
-        ):
+def deliver(database, lock_id, operation, args):
+    # One publisher per destination across all Pods. Consumers still deduplicate replays.
+    if isinstance(database, str) and database.startswith(("postgres://", "postgresql://")):
+        with transaction(database) as db:
+            if db.execute("SELECT pg_try_advisory_xact_lock(?) AS acquired", (lock_id,)).fetchone()["acquired"]:
+                operation(*args)
+    else:
+        operation(*args)
+
+
+async def outbox_relay_loop(database, rabbitmq_url, kafka_bootstrap_servers, notify_declines):
+    async def relay(lock_id, name, operation, args):
+        while True:
             try:
-                await asyncio.to_thread(operation, *args)
+                await asyncio.to_thread(deliver, database, lock_id, operation, args)
             except asyncio.CancelledError:
                 raise
             except Exception:
                 logger.warning("%s outbox delivery is pending; it will be retried.", name, exc_info=True)
-                had_error = True
-        await asyncio.sleep(5 if had_error else 2)
+                await asyncio.sleep(5)
+            else:
+                await asyncio.sleep(2)
+
+    await asyncio.gather(
+        relay(80851, "RabbitMQ", publish_rabbit_batch, (database, rabbitmq_url)),
+        relay(80852, "Kafka", publish_kafka_batch, (database, kafka_bootstrap_servers)),
+        relay(80853, "Orders", notify_declines, ()),
+    )
 
 
 def cancel_payment(db, order_id):

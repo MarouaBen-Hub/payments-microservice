@@ -14,6 +14,18 @@ orders = {
 }
 
 
+orders["order-declined"] = {**orders["order-123"], "id": "order-declined"}
+
+
+@app.post("/api/orders/{order_id}/payment-failed")
+def payment_failed(order_id: str):
+    order = get_order(order_id)
+    if order["status"] not in ("PENDING_PAYMENT", "CANCELLED"):
+        raise HTTPException(409, "Transition refusée")
+    order["status"] = "CANCELLED"
+    return order
+
+
 class StatusUpdate(BaseModel):
     status: str
 

@@ -48,6 +48,9 @@ def initialize(database):
         )""")
         db.execute("SELECT id, order_id, amount, method, status, created_at FROM payments LIMIT 0")
         ensure_outbox_tables(db)
+        db.execute("""CREATE TABLE IF NOT EXISTS declined_orders (
+            order_id TEXT PRIMARY KEY, created_at TEXT NOT NULL
+        )""")
         db.execute("""CREATE TABLE IF NOT EXISTS cancellations (
             order_id TEXT PRIMARY KEY, received_at TEXT NOT NULL
         )""")

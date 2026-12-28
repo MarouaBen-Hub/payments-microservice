@@ -1,0 +1,15 @@
+services:
+  payments:
+    environment:
+      ORDERS_URL: ${ORDERS_HTTPS_URL:?set ORDERS_HTTPS_URL}
+      ORDERS_CA: /run/orders/ca.crt
+      ORDERS_CERT: /run/orders/tls.crt
+      ORDERS_KEY: /run/orders/tls.key
+      ORDERS_TOKEN_FILE: /run/orders/token
+    volumes:
+      - type: bind
+        source: ${PAYMENTS_TLS_DIR:?set PAYMENTS_TLS_DIR}
+        target: /run/orders
+        read_only: true
+        bind:
+          create_host_path: false

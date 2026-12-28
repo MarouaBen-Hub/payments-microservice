@@ -33,4 +33,6 @@ La charge réelle a atteint la limite de six réplicas. Les exemples de l’éno
 
 ## Périmètre
 
+Le 28 décembre, une nouvelle exécution du Lab 7 dans le namespace isolé `payments-test-1601` a utilisé l’image `16.0.1`. Les réponses 201 et 409, la répartition 30/20/10 avant et après remplacement et la lecture du même paiement sur les trois Pods ont été confirmées. Les mesures de charge ci-dessus concernent la version 16.0.0.
+
 Les tests Kubernetes isolés désactivent JWT et mTLS, sans broker Kafka ni RabbitMQ. L’intégration avec les services de l’équipe reste distincte. Le certificat public utilisé par Metrics Server correspond au nœud local et peut changer lors d’une recréation du cluster.
