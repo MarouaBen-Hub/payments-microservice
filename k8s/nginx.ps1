@@ -1,6 +1,8 @@
-param([Parameter(Mandatory)][string]$Namespace)
+param([Parameter(Mandatory)][string]$Namespace, [string]$Context, [switch]$UseService)
 $ErrorActionPreference = "Stop"
-$pods = (kubectl -n $Namespace get pods -l app=payments -o json | ConvertFrom-Json).items
+$ctx = @()
+if ($Context) { $ctx = @("--context=$Context") }
+$pods = (kubectl @ctx -n $Namespace get pods -l app=payments -o json | ConvertFrom-Json).items
 $ips = @($pods | Where-Object {
     $_.status.phase -eq 'Running' -and $_.status.containerStatuses[0].ready -and !$_.metadata.deletionTimestamp
 } | ForEach-Object { $_.status.podIP } | Sort-Object)
@@ -8,6 +10,7 @@ if ($ips.Count -lt 1) { throw "Aucun Pod Payments disponible" }
 $servers = for ($i = 0; $i -lt $ips.Count; $i++) {
     "server $($ips[$i]):8085 weight=$($ips.Count - $i) max_fails=1 fail_timeout=5s;"
 }
+if ($UseService) { $servers = @("server payments:8085;") }
 $config = @"
 upstream replicas {
     $($servers -join [Environment]::NewLine)
@@ -20,9 +23,11 @@ server {
     }
 }
 "@
-@{apiVersion="v1"; kind="ConfigMap"; metadata=@{name="payments-nginx"}; data=@{"default.conf"=$config}} | ConvertTo-Json -Depth 4 | kubectl -n $Namespace apply -f -
+@{apiVersion="v1"; kind="ConfigMap"; metadata=@{name="payments-nginx"}; data=@{"default.conf"=$config}} | ConvertTo-Json -Depth 4 | kubectl @ctx -n $Namespace apply -f -
 if ($LASTEXITCODE) { throw "ConfigMap invalide" }
-kubectl -n $Namespace apply -f "$PSScriptRoot/nginx.yaml"
+kubectl @ctx -n $Namespace apply -f "$PSScriptRoot/nginx.yaml"
 if ($LASTEXITCODE) { throw "Déploiement NGINX impossible" }
-kubectl -n $Namespace rollout restart deployment/payments-nginx
-kubectl -n $Namespace rollout status deployment/payments-nginx
+kubectl @ctx -n $Namespace rollout restart deployment/payments-nginx
+if ($LASTEXITCODE) { throw "Redémarrage NGINX impossible" }
+kubectl @ctx -n $Namespace rollout status deployment/payments-nginx --timeout=240s
+if ($LASTEXITCODE) { throw "NGINX indisponible" }
