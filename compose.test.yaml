@@ -16,7 +16,7 @@ services:
       rabbitmq:
         condition: service_healthy
   order:
-    image: maroua2026/payments-microservice:16.0.2
+    image: maroua2026/payments-microservice:payments-v1.2.0
     command: ["uvicorn","demo_orders:app","--host","0.0.0.0","--port","8084"]
     volumes: ["./demo_orders.py:/srv/demo_orders.py:ro"]
     healthcheck:

@@ -1,6 +1,6 @@
 services:
   payments:
-    image: maroua2026/payments-microservice:16.0.2
+    image: maroua2026/payments-microservice:payments-v1.2.0
     ports: ["127.0.0.1:8085:8085"]
     depends_on:
       payments-db:

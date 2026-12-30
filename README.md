@@ -10,7 +10,7 @@ Payments lit le total chez Orders, enregistre la tentative dans PostgreSQL et de
 
 | Élément | Valeur |
 |---|---|
-| Image à utiliser | `maroua2026/payments-microservice:16.0.2` |
+| Image à utiliser | `maroua2026/payments-microservice:payments-v1.2.0` |
 | Adresse réseau Docker | `http://payments:8085` |
 | Entrée du navigateur | `http://localhost:8180/api/payments` via Gateway |
 | Dépendances | `order:8084`, `rabbitmq:5672`, `kafka:29092`, `payments-db:5432` |
@@ -23,9 +23,18 @@ Le [Compose collectif](https://github.com/elaazzaouimohamed/Project-of-microserv
 | Publication | Référence |
 |---|---|
 | Image collective | `mohamedelaazzaoui00/project-of-microservice:payments-v1.2.0` |
-| Image individuelle | `maroua2026/payments-microservice:16.0.2` |
+| Image individuelle | `maroua2026/payments-microservice:payments-v1.2.0` |
 
-Le numéro de contrat OpenAPI reste celui du code collectif. Les tags Docker identifient les livraisons. Depuis le dossier `msoa-spring-mvc/infra` du dépôt d’équipe, avec les dépendances déjà démarrées :
+Les deux dépôts publient la même image sous le tag `payments-v1.2.0`. Ce tag identifie la livraison collective. Swagger affiche `16.0.1`, la version déclarée par FastAPI pour le contrat v16.
+
+Pour télécharger et afficher l’image individuelle dans PowerShell, exécuter les commandes suivantes.
+
+```powershell
+docker pull maroua2026/payments-microservice:payments-v1.2.0
+docker image ls maroua2026/payments-microservice:payments-v1.2.0
+```
+
+Pour les essais collectifs, exécuter ces commandes depuis le dossier `msoa-spring-mvc/infra` du dépôt d’équipe, avec les dépendances déjà démarrées.
 
 ```powershell
 docker compose pull payments
@@ -81,7 +90,7 @@ python -m venv .venv
 .venv/Scripts/python -m pip install -r requirements-dev.txt
 .venv/Scripts/python -m unittest test_payment test_contract
 .venv/Scripts/python smoke_test.py
-docker build -t maroua2026/payments-microservice:16.0.2 .
+docker build -t maroua2026/payments-microservice:payments-v1.2.0 .
 ```
 
 Exécuter les tests Python sans variables de production. Le mode local utilise SQLite si `DATABASE_URL` est absent. Pour exécuter directement le serveur après installation, utiliser `.venv/Scripts/python -m uvicorn main:app --port 8085`. Le mode Python sans configuration d’identité est réservé au développement local.

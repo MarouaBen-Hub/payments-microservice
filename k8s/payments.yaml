@@ -21,7 +21,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: payments
-          image: maroua2026/payments-microservice:16.0.2
+          image: maroua2026/payments-microservice:payments-v1.2.0
           ports: [{name: http, containerPort: 8085}]
           securityContext:
             allowPrivilegeEscalation: false

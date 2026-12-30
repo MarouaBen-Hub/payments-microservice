@@ -107,6 +107,9 @@ class ContractTests(unittest.TestCase):
         self.client.__enter__()
         self.addCleanup(self.client.__exit__, None, None, None)
 
+    def test_team_openapi_version(self):
+        self.assertEqual(self.client.get("/openapi.json").json()["info"]["version"], "16.0.1")
+
     def headers(self, scope="payments.read", **claims):
         payload = dict(sub="accountant", iss="https://issuer.test", aud="payments",
                        exp=int(time.time()) + 300, scope=scope)
