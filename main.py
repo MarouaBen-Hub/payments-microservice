@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 import psycopg
 from storage import transaction, initialize, Postgres
 from security import Access, orders_tls
+from service_token import ServiceToken
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
@@ -53,6 +54,7 @@ def create_app(db_path=None, orders_url=None, orders_transport=None, auth_url=No
     if db_path is None and os.getenv("DATABASE_URL"):
         database = os.environ["DATABASE_URL"]
     access = Access()
+    service_token = ServiceToken()
     orders_url = (orders_url or os.getenv("ORDERS_URL", "http://localhost:8084")).rstrip("/")
     auth_url = (auth_url or os.getenv("AUTH_URL", "")).rstrip("/")
     rabbitmq_url = rabbitmq_url or os.getenv("RABBITMQ_URL", "amqp://guest:guest@localhost:5672/")
@@ -145,8 +147,15 @@ def create_app(db_path=None, orders_url=None, orders_transport=None, auth_url=No
         return JSONResponse(status_code=500, content={"message": "Internal server error.", "status": 500})
 
     def remote(method, url, authorization, service, **kwargs):
-        if service == "Orders" and method != "GET" and os.getenv("ORDERS_TOKEN_FILE"):
-            authorization = "Bearer " + Path(os.environ["ORDERS_TOKEN_FILE"]).read_text().strip()
+        if service == "Orders" and method != "GET":
+            try:
+                technical = service_token.authorization()
+                if technical:
+                    authorization = technical
+                elif os.getenv("ORDERS_TOKEN_FILE"):
+                    authorization = "Bearer " + Path(os.environ["ORDERS_TOKEN_FILE"]).read_text().strip()
+            except (httpx.HTTPError, OSError, ValueError, KeyError) as error:
+                raise HTTPException(503, "Payments service authentication is unavailable.") from error
         headers = {"Authorization": authorization} if authorization else {}
         try:
             response = app.state.http.request(method, url, headers=headers, **kwargs)

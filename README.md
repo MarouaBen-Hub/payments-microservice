@@ -10,7 +10,7 @@ Payments lit le total chez Orders, enregistre la tentative dans PostgreSQL et de
 
 | Élément | Valeur |
 |---|---|
-| Image à utiliser | `maroua2026/payments-microservice:16.0.1` |
+| Image à utiliser | `maroua2026/payments-microservice:16.0.2` |
 | Adresse réseau Docker | `http://payments:8085` |
 | Entrée du navigateur | `http://localhost:8180/api/payments` via Gateway |
 | Dépendances | `order:8084`, `rabbitmq:5672`, `kafka:29092`, `payments-db:5432` |
@@ -18,17 +18,22 @@ Payments lit le total chez Orders, enregistre la tentative dans PostgreSQL et de
 | Sondes | `GET /live` pour le processus, `GET /health` pour la base |
 | Documentation générée | [Swagger UI](http://localhost:8085/docs) et [OpenAPI JSON](http://localhost:8085/openapi.json) après démarrage |
 
-Le [Compose de livraison](compose.yaml) contient uniquement Payments et sa base. Il utilise l’image publiée. Depuis la racine de la branche **infraStructure** du dépôt commun, placer ce dépôt dans un dossier voisin nommé `payments-microservice`. Conserver le nom de projet Compose habituel de l’équipe pour rejoindre le même réseau.
+Le [Compose collectif](https://github.com/elaazzaouimohamed/Project-of-microservice/blob/635a53ab9339e17ec18aea99877288cc77e77759/msoa-spring-mvc/infra/compose.yaml) définit déjà Payments. Utiliser sa configuration telle quelle pour les essais d’équipe. Le [code source de référence](https://github.com/elaazzaouimohamed/Project-of-microservice/tree/635a53ab9339e17ec18aea99877288cc77e77759/msoa-spring-mvc/team-services/payments) correspond au commit 635a53a.
 
-1. Définir les variables ci-dessous dans l’environnement ou le fichier `.env` du projet commun. Conserver le mot de passe PostgreSQL lors des redémarrages.
-2. Vérifier que le service Orders est nommé `order` et que la Gateway route `/api/payments` et `/api/payments/**` vers `http://payments:8085`. Le frontend utilise `VITE_GATEWAY_URL=http://localhost:8180`.
-3. Lancer les commandes suivantes dans PowerShell. La deuxième démarre les services manquants de la pile commune.
+| Publication | Référence |
+|---|---|
+| Image collective | `mohamedelaazzaoui00/project-of-microservice:payments-v1.2.0` |
+| Image individuelle | `maroua2026/payments-microservice:16.0.2` |
+
+Le numéro de contrat OpenAPI reste celui du code collectif. Les tags Docker identifient les livraisons. Depuis le dossier `msoa-spring-mvc/infra` du dépôt d’équipe, avec les dépendances déjà démarrées :
 
 ```powershell
-docker compose -f compose.yaml -f ../payments-microservice/compose.yaml config -q
-docker compose -f compose.yaml -f ../payments-microservice/compose.yaml up -d --pull missing --no-build
-Invoke-RestMethod http://localhost:8085/health
+docker compose pull payments
+docker compose up -d payments
+docker compose ps payments
 ```
+
+Le [Compose individuel](compose.yaml) fournit Payments et une base dédiée pour un environnement distinct. Ne pas le superposer au Compose collectif. Voir la section 2 pour un essai local sans configuration d’équipe.
 
 | Variable | Utilisation |
 |---|---|
@@ -36,7 +41,9 @@ Invoke-RestMethod http://localhost:8085/health
 | `RABBITMQ_URL` | URI AMQP du groupe. Exemple de format `amqp://lab:MOT_DE_PASSE_ENCODE@rabbitmq:5672/`. Utiliser la valeur de `LAB_RABBIT_PASSWORD` encodée pour une URI. |
 | `ORDERS_URL` | Par défaut `http://order:8084` dans Compose |
 | `KAFKA_BOOTSTRAP_SERVERS` | `kafka:29092` dans Compose. Créer les topics `orders` et `payments` avant les tests. |
-| `REQUIRE_JWT`, `JWT_ISSUER`, `JWKS_URL`, `JWT_AUDIENCE` | JWT obligatoire dans l’image. Utiliser l’émetteur exact de Keycloak, les clés accessibles depuis le conteneur et l’audience `payments`. |
+| `REQUIRE_JWT`, `JWT_ISSUER`, `JWKS_URL`, `JWT_AUDIENCE` | JWT obligatoire dans l’image. Utiliser l’émetteur exact de Keycloak, les clés accessibles depuis le conteneur et l’audience du déploiement (`msoa-api` dans la pile commune, `payments` par défaut en local). |
+| `ORDERS_OAUTH_TOKEN_URL` | Dans la pile commune, `http://keycloak:8080/realms/msoa/protocol/openid-connect/token`. Utiliser HTTPS hors du réseau de laboratoire. |
+| `ORDERS_OAUTH_CLIENT_ID`, `ORDERS_OAUTH_CLIENT_SECRET` | Client confidentiel `msoa-payments-internal` avec rôle PAYMENTS. Le Compose collectif injecte le secret depuis `MSOA_PAYMENTS_SECRET`. Ne jamais le versionner. |
 | `REGISTRY_URL` | Facultatif. Si le registre HTTP du Lab 5 existe, Payments envoie `POST /registry/register` avec `name` et `address` au démarrage puis chaque minute. `REGISTRY_NAME` et `PAYMENTS_ADDRESS` valent par défaut `payments` et `http://payments:8085`. |
 
 La branche commune examinée utilise une route statique vers le nom DNS Docker. Laisser `REGISTRY_URL` vide dans cette configuration. Le registre et le routage dynamique restent sous la responsabilité de la Gateway. Pour un essai isolé sans Keycloak, utiliser le scénario de la section 2. Ne pas exposer une pile sans authentification.
@@ -52,7 +59,7 @@ Invoke-RestMethod -Method Post -Uri $api -ContentType 'application/json' -Body $
 Invoke-RestMethod "$api/order/order-123" -Headers @{Authorization="Bearer $env:PAYMENTS_READ_TOKEN"}
 ```
 
-Vérifier un paiement `SUCCESS`, une commande `PAID`, une seule expédition et un évènement `PaymentSucceeded`. Répéter le POST donne 409. Annuler via Orders selon les règles de Shipping et vérifier `REFUNDED`. Analytics doit prendre en compte `PaymentRefunded` pour le revenu net. La branche Analytics examinée ne gérait pas encore cet évènement.
+Vérifier un paiement `SUCCESS`, une commande `PAID`, une seule expédition et un évènement `PaymentSucceeded`. Répéter le POST donne 409. Annuler via Orders selon les règles de Shipping et vérifier `REFUNDED`. Analytics doit prendre en compte `PaymentRefunded` pour le revenu net.
 
 ## 2. Démonstration indépendante et tests
 
@@ -74,7 +81,7 @@ python -m venv .venv
 .venv/Scripts/python -m pip install -r requirements-dev.txt
 .venv/Scripts/python -m unittest test_payment test_contract
 .venv/Scripts/python smoke_test.py
-docker build -t maroua2026/payments-microservice:16.0.1 .
+docker build -t maroua2026/payments-microservice:16.0.2 .
 ```
 
 Exécuter les tests Python sans variables de production. Le mode local utilise SQLite si `DATABASE_URL` est absent. Pour exécuter directement le serveur après installation, utiliser `.venv/Scripts/python -m uvicorn main:app --port 8085`. Le mode Python sans configuration d’identité est réservé au développement local.
@@ -139,11 +146,11 @@ Orders orchestre la Saga. Payments écrit une intention `PENDING`, vérifie à n
 
 Le HPA ajuste horizontalement les réplicas de 1 à 6. La demande CPU est de 200 mCPU par Pod et la cible de 70 %, soit 140 mCPU. Avec trois réplicas, la formule `ceil(3 × CPU moyen / 140)` prévoit un Pod à 40 mCPU et quatre à 180 mCPU. Les [mesures réelles](k8s/RESULTATS.md) distinguent les charges mesurées des scénarios théoriques.
 
-Le service valide localement les JWT RS256 à partir des clés publiques JWKS mises en cache. Il vérifie émetteur, audience, expiration, sujet et date de validité si présente. La portée `payments.read` donne accès à l’ensemble des transactions. La réserver aux lecteurs habilités. Pour les écritures vers Orders, monter un jeton de service renouvelé dans `ORDERS_TOKEN_FILE`. Sans ce fichier, la requête initiale transmet le jeton reçu. Les notifications asynchrones ne conservent aucun jeton client.
+Le service valide localement les JWT RS256 à partir des clés publiques JWKS mises en cache. Il vérifie émetteur, audience, expiration, sujet et date de validité si présente. La portée `payments.read` donne accès à l’ensemble des transactions. La réserver aux lecteurs habilités. Les lectures chez Orders conservent le jeton du client. Pour les écritures, [ServiceToken](service_token.py) demande à Keycloak une identité technique via OAuth 2.0 Client Credentials. Le jeton est mis en cache sous verrou et renouvelé à la prochaine demande dès 15 secondes avant expiration. Une indisponibilité de l’émetteur renvoie 503 sans transmettre le jeton client à sa place. Si le point de terminaison OAuth est absent, le service peut lire `ORDERS_TOKEN_FILE`. Sans ces deux configurations, le jeton entrant ne suffit pas pour le rôle PAYMENTS. Les notifications différées ne stockent pas le jeton client.
 
 Pour le mTLS sortant, définir une URL Orders HTTPS et monter les fichiers `ORDERS_CA`, `ORDERS_CERT` et `ORDERS_KEY`. Dans Kubernetes, fournir le Secret `payments-client-tls` avec `ca.crt`, `tls.crt`, `tls.key` et le Secret `payments-config` avec les URL, l’accès PostgreSQL, les brokers et les paramètres JWT. Le proxy d’entrée et Orders doivent vérifier les identités des services. La configuration partagée et les certificats réels ne sont pas inclus.
 
-Pour utiliser [compose.mtls.yaml](compose.mtls.yaml), ajouter ce fichier en dernier avec -f, définir ORDERS_HTTPS_URL et PAYMENTS_TLS_DIR (chemin absolu hors dépôt). Le dossier doit contenir ca.crt, tls.crt, tls.key et token, lisibles par le compte 10001. Le jeton de service doit être renouvelé par l’infrastructure du groupe.
+Pour utiliser [compose.mtls.yaml](compose.mtls.yaml), ajouter ce fichier en dernier avec -f, définir ORDERS_HTTPS_URL et PAYMENTS_TLS_DIR (chemin absolu hors dépôt). Le dossier doit contenir ca.crt, tls.crt, tls.key et token, lisibles par le compte 10001. Le fichier token ne sert que si le client OAuth est désactivé. Dans ce cas, l’infrastructure doit le renouveler.
 
 Le [client comptable](integration/accountant.py) utilise Authorization Code avec PKCE S256 pour ne pas distribuer de secret au partenaire. Configurer un client public Keycloak, le retour exact `http://127.0.0.1:8765/callback`, l’audience `payments` et le seul droit métier `payments.read`. Définir `JWT_ISSUER`, `ACCOUNTANT_CLIENT_ID` et `PAYMENTS_API` en HTTPS pour les deux URL. Lancer `python integration/accountant.py`.
 
@@ -151,11 +158,12 @@ Le [client comptable](integration/accountant.py) utilise Authorization Code avec
 
 | Essai | Résultat observé |
 |---|---|
-| Tests Python | 26 réussis, y compris enregistrement sur un registre simulé, concurrence, reprises, validation JWT et permissions |
+| Tests Python | 29 réussis, y compris enregistrement sur un registre simulé, concurrence, reprises, validation JWT et permissions |
 | Comptable simulé avec `payments.read` | GET 200, POST de paiement 403, remboursement 403, état inchangé |
 | Test HTTP local | Création 201, commande PAID, consultation et refus du doublon 409 |
-| Compose 16.0.1 | PostgreSQL, Kafka et RabbitMQ réels. Orders simulé. Livraison reçue, remboursement après annulation et refus définitif confirmés. |
+| OAuth technique | Tests simulés du cache, du renouvellement anticipé, des identités GET/PATCH et de la réponse 503 en cas de panne |
+| Compose | PostgreSQL, Kafka et RabbitMQ réels. Orders simulé. Livraison reçue, remboursement après annulation et refus définitif confirmés. |
 | Migration | Import validé sur des données fictives. Aucune migration de données personnelles revendiquée. |
 | Kubernetes | [Compte rendu des tests de charge et de résilience](k8s/RESULTATS.md) |
 
-Le test global doit encore confirmer le parcours réel via la Gateway, les droits Keycloak, les certificats mTLS, la libération du stock, l’expédition et le revenu net dans Analytics. Ces vérifications nécessitent les services et la configuration de l’équipe.
+Le dossier [Kubernetes](k8s/RESULTATS.md) conserve les mesures historiques avec les versions réellement testées. La vérification individuelle du client technique utilise un fournisseur simulé. Les essais avec le véritable Keycloak, les certificats et les autres services relèvent du déploiement collectif.

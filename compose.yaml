@@ -1,6 +1,6 @@
 services:
   payments:
-    image: maroua2026/payments-microservice:16.0.1
+    image: maroua2026/payments-microservice:16.0.2
     ports: ["127.0.0.1:8085:8085"]
     depends_on:
       payments-db:
@@ -8,6 +8,9 @@ services:
     environment:
       DATABASE_URL: postgresql://payments:${PAYMENTS_PASSWORD:?set PAYMENTS_PASSWORD}@payments-db:5432/payments_db
       ORDERS_URL: ${ORDERS_URL:-http://order:8084}
+      ORDERS_OAUTH_TOKEN_URL: ${ORDERS_OAUTH_TOKEN_URL:-}
+      ORDERS_OAUTH_CLIENT_ID: ${ORDERS_OAUTH_CLIENT_ID:-msoa-payments-internal}
+      ORDERS_OAUTH_CLIENT_SECRET: ${ORDERS_OAUTH_CLIENT_SECRET:-}
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       KAFKA_CONSUME_ORDER_CANCELLED: "true"
       RABBITMQ_URL: ${RABBITMQ_URL:?set RABBITMQ_URL}

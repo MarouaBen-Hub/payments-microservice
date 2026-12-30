@@ -18,6 +18,49 @@ from storage import transaction
 from test_payment import OrdersDouble
 
 
+class ServiceIdentityTests(unittest.TestCase):
+    def test_refresh_before_expiry(self):
+        from service_token import ServiceToken
+        with patch.dict(os.environ, ORDERS_OAUTH_TOKEN_URL="https://issuer.test/token",
+                        ORDERS_OAUTH_CLIENT_ID="payments", ORDERS_OAUTH_CLIENT_SECRET="test-only"), \
+                patch("service_token.httpx.post") as post, patch("service_token.time.monotonic") as clock:
+            token = ServiceToken()
+            post.return_value.json.side_effect = [
+                {"access_token": "first", "expires_in": 60},
+                {"access_token": "renewed", "expires_in": 60}]
+            clock.return_value = 100
+            self.assertEqual(token.authorization(), "Bearer first")
+            clock.return_value = 144
+            self.assertEqual(token.authorization(), "Bearer first")
+            clock.return_value = 145
+            self.assertEqual(token.authorization(), "Bearer renewed")
+            self.assertEqual(post.call_count, 2)
+            self.assertEqual(post.call_args.kwargs["data"]["grant_type"], "client_credentials")
+
+    def test_customer_read_and_technical_write(self):
+        orders = OrdersDouble()
+        with tempfile.TemporaryDirectory() as tmp, patch("main.ServiceToken.authorization", return_value="Bearer service"):
+            app = create_app(Path(tmp) / "db", orders_transport=httpx.MockTransport(orders.handle))
+            with TestClient(app) as client:
+                res = client.post("/api/payments", json={"orderId": "order-123", "method": "CARD"},
+                                  headers={"Authorization": "Bearer customer"})
+                self.assertEqual(res.status_code, 201)
+                self.assertEqual(orders.patches, 1)
+                for req in orders.calls:
+                    expected = "Bearer customer" if req.method == "GET" else "Bearer service"
+                    self.assertEqual(req.headers["authorization"], expected)
+
+    def test_unavailable_issuer_does_not_forward_customer_token(self):
+        orders = OrdersDouble()
+        with tempfile.TemporaryDirectory() as tmp, patch("main.ServiceToken.authorization", side_effect=httpx.ReadTimeout("test")):
+            app = create_app(Path(tmp) / "db", orders_transport=httpx.MockTransport(orders.handle))
+            with TestClient(app) as client:
+                res = client.post("/api/payments", json={"orderId": "order-123", "method": "CARD"},
+                                  headers={"Authorization": "Bearer customer"})
+                self.assertEqual(res.status_code, 503)
+                self.assertEqual(orders.patches, 0)
+
+
 class DiscoveryTests(unittest.TestCase):
     def test_gateway_registration(self):
         seen = []

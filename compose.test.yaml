@@ -3,6 +3,8 @@ services:
     build: .
     environment:
       REGISTRY_URL: ""
+      ORDERS_OAUTH_TOKEN_URL: ""
+      ORDERS_OAUTH_CLIENT_SECRET: ""
       SIMULATE_DECLINE_ORDER_ID: order-declined
       REQUIRE_JWT: "false"
       JWT_ISSUER: ""
@@ -14,7 +16,7 @@ services:
       rabbitmq:
         condition: service_healthy
   order:
-    image: maroua2026/payments-microservice:16.0.1
+    image: maroua2026/payments-microservice:16.0.2
     command: ["uvicorn","demo_orders:app","--host","0.0.0.0","--port","8084"]
     volumes: ["./demo_orders.py:/srv/demo_orders.py:ro"]
     healthcheck:
